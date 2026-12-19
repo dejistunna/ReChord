@@ -68,4 +68,52 @@ class SleepTimerTest {
     fun `sleep pause tolerates a torn-down service`() {
         assertEquals(null, sleepPauseTarget(null, null))
     }
+
+    @Test
+    fun `chosen stop track pauses only when its own track ends`() {
+        assertEquals(
+            SleepTimer.StopPointResult.PAUSE_AND_CLEAR,
+            SleepTimer.stopPointResult("song-a", "song-a", ended = true),
+        )
+        assertEquals(
+            SleepTimer.StopPointResult.NONE,
+            SleepTimer.stopPointResult("song-a", "song-b", ended = true),
+        )
+        assertEquals(
+            SleepTimer.StopPointResult.NONE,
+            SleepTimer.stopPointResult(null, "song-a", ended = true),
+        )
+    }
+
+    @Test
+    fun `skipping the chosen stop track clears it without pausing`() {
+        assertEquals(
+            SleepTimer.StopPointResult.CLEAR_ONLY,
+            SleepTimer.stopPointResult("song-a", "song-a", ended = false),
+        )
+    }
+
+    @Test
+    fun `stop after track is cancelled by cancel and by another timer`() {
+        SleepTimer.stopAfter("song-a")
+        assertEquals("song-a", SleepTimer.afterMediaId.value)
+        SleepTimer.clearStopAfter()
+        assertEquals(null, SleepTimer.afterMediaId.value)
+
+        SleepTimer.stopAfter("song-a")
+        SleepTimer.startAfterTrack()
+        assertEquals(null, SleepTimer.afterMediaId.value)
+
+        SleepTimer.stopAfter("song-a")
+        SleepTimer.cancel()
+        assertEquals(null, SleepTimer.afterMediaId.value)
+    }
+
+    @Test
+    fun `stop after track does not pause a different track`() {
+        SleepTimer.stopAfter("song-a")
+        assertEquals(false, SleepTimer.pausesAtEndOf("song-b"))
+        assertEquals(true, SleepTimer.pausesAtEndOf("song-a"))
+        SleepTimer.cancel()
+    }
 }

@@ -1,0 +1,533 @@
+diff --git a/app/src/main/java/com/music/bitchord/playback/CrossfadeController.kt b/app/src/main/java/com/music/bitchord/playback/CrossfadeController.kt
+index ce68962..036c96d 100644
+--- a/app/src/main/java/com/music/bitchord/playback/CrossfadeController.kt
++++ b/app/src/main/java/com/music/bitchord/playback/CrossfadeController.kt
+@@ -1114,7 +1114,7 @@ class CrossfadeController(
+ 
+         player.currentMediaItem?.mediaId?.let { plannedTransition = it to duration - fade }
+         val remaining = duration - player.currentPosition
+-        if (SleepTimer.afterTrack.value) {
++        if (SleepTimer.pausesAtEndOf(player.currentMediaItem?.mediaId)) {
+             // The sleep timer is due when this track ends. There is no next
+             // track to arm a crossfade into, so run the same fade-out this
+             // pair would otherwise have used against silence instead — see
+@@ -1312,7 +1312,7 @@ class CrossfadeController(
+                 plan.incomingPlaybackRate / plan.outgoingPlaybackRate.coerceAtLeast(0.01),
+             )
+         }
+-        if (SleepTimer.afterTrack.value) {
++        if (SleepTimer.pausesAtEndOf(currentItem.mediaId)) {
+             // Automix would start blending into the next track here; the sleep
+             // timer means there is no next track, so run the same fade-out
+             // against silence instead — see [beginSleepFadeOut].
+@@ -2523,7 +2523,7 @@ class CrossfadeController(
+         // The listener turned the timer off mid-fade — nothing left to do but
+         // hand the track back at full volume and let ordinary transition
+         // logic resume next tick.
+-        if (!SleepTimer.afterTrack.value) {
++        if (!SleepTimer.afterTrack.value && SleepTimer.afterMediaId.value == null) {
+             out.volume = 1f
+             outgoing = null
+             phase = Phase.IDLE
+@@ -2620,7 +2620,7 @@ class CrossfadeController(
+         !LoopMixRenderer.available -> "no renderer"
+         AppSettings.playbackSpeed.value != 1f -> "playback speed is not 1x"
+         player.skipSilenceEnabled -> "skip silence is on"
+-        SleepTimer.afterTrack.value -> "sleep timer"
++        SleepTimer.pausesAtEndOf(current.mediaId) -> "sleep timer"
+         state.current != TrackAnalysisState.ANALYSED || state.next != TrackAnalysisState.ANALYSED -> "waiting on analysis"
+         isSourceBacked(current) || isSourceBacked(next) -> "analysed off another recording"
+         loopPortOf(player)?.supportsLoopMix != true -> "this output can't take it"
+diff --git a/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt b/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt
+index 9a28624..67e8f56 100644
+--- a/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt
++++ b/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt
+@@ -1193,7 +1193,7 @@ class PlaybackService : MediaLibraryService() {
+             // session is currently pointed at.
+             val exoPlayer = player ?: return
+             if (state == Player.STATE_ENDED) {
+-                if (SleepTimer.afterTrack.value) exoPlayer.pause()
++                if (SleepTimer.pausesAtEndOf(exoPlayer.currentMediaItem?.mediaId)) exoPlayer.pause()
+                 SleepTimer.cancel()
+                 // The queue ran dry, so no transition will ever close the last
+                 // track out. Without this its history entry keeps whatever
+diff --git a/app/src/main/java/com/music/bitchord/playback/SleepTimer.kt b/app/src/main/java/com/music/bitchord/playback/SleepTimer.kt
+index 044d63b..5ac4b10 100644
+--- a/app/src/main/java/com/music/bitchord/playback/SleepTimer.kt
++++ b/app/src/main/java/com/music/bitchord/playback/SleepTimer.kt
+@@ -30,6 +30,14 @@ object SleepTimer {
+      */
+     val afterTrack = MutableStateFlow(false)
+ 
++    /**
++     * Video id of the queue track the listener picked as the stopping point,
++     * or null when no stopping point is set. Playback pauses when this track
++     * ends. Unlike [afterTrack], which applies to whatever is playing now,
++     * this one waits for a named track and leaves every other track alone.
++     */
++    val afterMediaId = MutableStateFlow<String?>(null)
++
+     /** Durations offered in the picker. */
+     val PRESETS = listOf(15, 30, 45, 60)
+ 
+@@ -50,10 +58,11 @@ object SleepTimer {
+         (minutes - STEP_MINUTES).toFloat() / (MAX_MINUTES - STEP_MINUTES)
+ 
+     /** Whether any kind of timer is currently armed. */
+-    val isRunning: Boolean get() = deadline.value != null || afterTrack.value
++    val isRunning: Boolean get() = deadline.value != null || afterTrack.value || afterMediaId.value != null
+ 
+     fun start(minutes: Int) {
+         afterTrack.value = false
++        afterMediaId.value = null
+         this.minutes.value = minutes
+         deadline.value = SystemClock.elapsedRealtime() + minutes * 60_000L
+     }
+@@ -62,13 +71,53 @@ object SleepTimer {
+     fun startAfterTrack() {
+         minutes.value = null
+         deadline.value = null
++        afterMediaId.value = null
+         afterTrack.value = true
+     }
+ 
++    /** Pause once the queue track with [mediaId] finishes. */
++    fun stopAfter(mediaId: String) {
++        minutes.value = null
++        deadline.value = null
++        afterTrack.value = false
++        afterMediaId.value = mediaId
++    }
++
++    /** Clears only the chosen stopping track, leaving other timers alone. */
++    fun clearStopAfter() {
++        afterMediaId.value = null
++    }
++
+     fun cancel() {
+         minutes.value = null
+         deadline.value = null
+         afterTrack.value = false
++        afterMediaId.value = null
++    }
++
++    /**
++     * Whether the end of [mediaId] should pause playback. True for the
++     * "after this song" timer, and for the chosen stopping track only.
++     */
++    fun pausesAtEndOf(mediaId: String?): Boolean =
++        afterTrack.value || (mediaId != null && afterMediaId.value == mediaId)
++
++    /** What a track transition does to the chosen stopping point. */
++    enum class StopPointResult { NONE, PAUSE_AND_CLEAR, CLEAR_ONLY }
++
++    /**
++     * [stoppingPoint] is the track the listener picked; [finishedMediaId] is
++     * the track that just left playback. A finished track pauses, a skipped
++     * one only clears the stopping point, and any other track leaves it set.
++     */
++    fun stopPointResult(
++        stoppingPoint: String?,
++        finishedMediaId: String?,
++        ended: Boolean,
++    ): StopPointResult = when {
++        stoppingPoint == null || stoppingPoint != finishedMediaId -> StopPointResult.NONE
++        ended -> StopPointResult.PAUSE_AND_CLEAR
++        else -> StopPointResult.CLEAR_ONLY
+     }
+ 
+     /** How long is left, or null when no timer is running. */
+diff --git a/app/src/main/java/com/music/bitchord/playback/player/TrackChangeDispatcher.kt b/app/src/main/java/com/music/bitchord/playback/player/TrackChangeDispatcher.kt
+index 21ed2cf..fe56af2 100644
+--- a/app/src/main/java/com/music/bitchord/playback/player/TrackChangeDispatcher.kt
++++ b/app/src/main/java/com/music/bitchord/playback/player/TrackChangeDispatcher.kt
+@@ -297,6 +297,15 @@ internal class TrackChangeDispatcher(host: TrackChangeDispatcherHost) : TrackCha
+         if (ended && SleepTimer.afterTrack.value) {
+             sleepPauseTarget(sessionPlayer, exoPlayer)?.pause()
+             SleepTimer.cancel()
++        } else when (
++            SleepTimer.stopPointResult(SleepTimer.afterMediaId.value, prevSong?.videoId, ended)
++        ) {
++            SleepTimer.StopPointResult.PAUSE_AND_CLEAR -> {
++                sleepPauseTarget(sessionPlayer, exoPlayer)?.pause()
++                SleepTimer.clearStopAfter()
++            }
++            SleepTimer.StopPointResult.CLEAR_ONLY -> SleepTimer.clearStopAfter()
++            SleepTimer.StopPointResult.NONE -> Unit
+         }
+         if (exoPlayer.isPlaying) registerCurrentPlay()
+         queue.savePlaybackState(exoPlayer)
+diff --git a/app/src/main/java/com/music/bitchord/ui/AndroidAppUiHost.kt b/app/src/main/java/com/music/bitchord/ui/AndroidAppUiHost.kt
+index 9f89572..2a96ede 100644
+--- a/app/src/main/java/com/music/bitchord/ui/AndroidAppUiHost.kt
++++ b/app/src/main/java/com/music/bitchord/ui/AndroidAppUiHost.kt
+@@ -12,12 +12,14 @@ import com.music.bitchord.data.canvas.CanvasArtwork
+ import com.music.bitchord.data.canvas.CanvasRepository
+ import com.music.bitchord.data.settings.AppSettings
+ import com.music.bitchord.download.Downloads
++import com.music.bitchord.playback.SleepTimer
+ 
+ /** The shared pages' settings and downloads, answered from the phone's own stores. */
+ object AndroidAppUiHost : AppUiHost {
+     override val swipeToPlayNext = AppSettings.swipeToPlayNext
+     override val pinnedPlaylists = AppSettings.pinnedPlaylists
+     override val librarySort = AppSettings.librarySort
++    override val stopAfterMediaId = SleepTimer.afterMediaId
+ 
+     // One process-lifetime observer, rather than a lifecycle collector for each visible row.
+     private val savedIds: State<Set<String>> by lazy(LazyThreadSafetyMode.NONE) {
+diff --git a/app/src/main/java/com/music/bitchord/ui/app/AppActionMenus.kt b/app/src/main/java/com/music/bitchord/ui/app/AppActionMenus.kt
+index eca2c43..1153cc9 100644
+--- a/app/src/main/java/com/music/bitchord/ui/app/AppActionMenus.kt
++++ b/app/src/main/java/com/music/bitchord/ui/app/AppActionMenus.kt
+@@ -56,6 +56,7 @@ import com.music.bitchord.playback.OriginalVersion
+ import com.music.bitchord.playback.PlayerReads
+ import com.music.bitchord.playback.QueueShuffle
+ import com.music.bitchord.playback.SessionTasteFeedback
++import com.music.bitchord.playback.SleepTimer
+ import com.music.bitchord.playback.VersionDisplayAction
+ import com.music.bitchord.playback.hasYouTubeOriginal
+ import com.music.bitchord.playback.pruneArtistAutoplay
+@@ -135,6 +136,7 @@ internal fun AppSongMenuBody(
+     val partyState by ListenTogether.state.collectAsStateWithLifecycle()
+     val pinnedToOriginal by OriginalVersion.pinned.collectAsStateWithLifecycle()
+     val qualityUpgradesInFlight by NerdStats.racingLossless.collectAsStateWithLifecycle()
++    val stopAfterMediaId by SleepTimer.afterMediaId.collectAsStateWithLifecycle()
+ 
+     val needsLinks = (!fromPlayer || fromQueue) && heldSong.localUri == null &&
+         heldSong.hasYouTubeIdentity() && !localOnly &&
+@@ -216,6 +218,18 @@ internal fun AppSongMenuBody(
+                 controller?.let { c -> scope.launch { c.removeQueueItemWithUndo(index, song) } }
+             }
+         } else null,
++        onStopAfterTrack = if (fromQueue && shell.menuQueueIndex >= 0) {
++            {
++                val target = song.videoId
++                if (SleepTimer.afterMediaId.value == target) {
++                    SleepTimer.clearStopAfter()
++                } else {
++                    SleepTimer.stopAfter(target)
++                }
++                modals.songActions = null
++            }
++        } else null,
++        stopAfterTrack = stopAfterMediaId != null && stopAfterMediaId == song.videoId,
+         signedIn = signedIn,
+         localOnly = localOnly,
+         likeStatus = actions.likeStatusOf(song),
+diff --git a/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt b/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt
+index ce63468..d6be04a 100644
+--- a/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt
++++ b/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt
+@@ -212,6 +212,10 @@ fun SongActionsMenu(
+     onSelectSongs: (() -> Unit)? = null,
+     /** Removes this single row from the active queue (with Undo). */
+     onRemoveFromQueue: (() -> Unit)? = null,
++    /** Makes this queue track the stopping point, or clears it when already set. */
++    onStopAfterTrack: (() -> Unit)? = null,
++    /** True when this track is already the chosen stopping point. */
++    stopAfterTrack: Boolean = false,
+     localOnly: Boolean = false,
+ ) {
+     var showingSongInfo by remember(song.videoId) { mutableStateOf(false) }
+@@ -237,7 +241,7 @@ fun SongActionsMenu(
+         val canRate = mutationTarget != TrackMutationTarget.NONE
+         val shareAction = onShare?.takeIf { song.hasYouTubeIdentity() && song.localUri == null }
+ 
+-        if (fromQueue && (onSelectSongs != null || onRemoveFromQueue != null)) {
++        if (fromQueue && (onSelectSongs != null || onRemoveFromQueue != null || onStopAfterTrack != null)) {
+             if (startsGroup()) IosMenuSeparator()
+             onSelectSongs?.let {
+                 ActionRow(
+@@ -255,6 +259,16 @@ fun SongActionsMenu(
+                     onClick = it,
+                 )
+             }
++            onStopAfterTrack?.let {
++                ActionRow(
++                    icon = if (stopAfterTrack) SfIcons.Close else SfIcons.SleepTimer,
++                    label = stringResource(
++                        if (stopAfterTrack) R.string.cancel_stop_after_track else R.string.stop_after_track,
++                    ),
++                    accent = palette.accent,
++                    onClick = it,
++                )
++            }
+         }
+ 
+         if (onNowPlayingLayout != null || onVideoMode != null || onEqualizer != null) {
+@@ -732,6 +746,7 @@ private fun WebDavUploadRow(
+ private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
+     val chosen by SleepTimer.minutes.collectAsStateWithLifecycle()
+     val afterTrack by SleepTimer.afterTrack.collectAsStateWithLifecycle()
++    val stopAfterId by SleepTimer.afterMediaId.collectAsStateWithLifecycle()
+     val countdown = sleepTimerCountdown()
+     // A running timer no preset matches is a custom one: the row ticks and names it.
+     val custom = chosen?.takeIf { it !in SleepTimer.PRESETS }
+@@ -756,6 +771,7 @@ private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
+             subtitle = when {
+                 countdown != null -> stringResource(R.string.pause_countdown, countdown)
+                 afterTrack -> stringResource(R.string.pause_after_song)
++                stopAfterId != null -> stringResource(R.string.pause_after_selected_song)
+                 else -> stringResource(R.string.pause_after_a_while)
+             },
+             onBack = onBack,
+@@ -803,7 +819,7 @@ private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
+             iconTint = palette.accent,
+         )
+ 
+-        if (chosen != null || afterTrack) {
++        if (chosen != null || afterTrack || stopAfterId != null) {
+             ActionRow(SfIcons.Close, stringResource(R.string.turn_off_timer), accent = palette.accent) {
+                 SleepTimer.cancel()
+                 onBack()
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b1936f1..4cbe37a 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -496,6 +496,9 @@
+     <string name="add_addon_detail">Point ReChord at an addon server you host or were given a link to</string>
+     <string name="add_to_queue">Add to queue</string>
+     <string name="after_this_song">After this song</string>
++    <string name="stop_after_track">Stop after this track</string>
++    <string name="cancel_stop_after_track">Cancel stop after this track</string>
++    <string name="pause_after_selected_song">Pausing when the selected track ends</string>
+     <string name="always_on">Always on</string>
+     <string name="api_token">API token</string>
+     <string name="audio_quality_connection">While on %1$s</string>
+diff --git a/app/src/test/java/com/music/bitchord/playback/SleepTimerTest.kt b/app/src/test/java/com/music/bitchord/playback/SleepTimerTest.kt
+index 56b05c3..3a38fc9 100644
+--- a/app/src/test/java/com/music/bitchord/playback/SleepTimerTest.kt
++++ b/app/src/test/java/com/music/bitchord/playback/SleepTimerTest.kt
+@@ -68,4 +68,52 @@ class SleepTimerTest {
+     fun `sleep pause tolerates a torn-down service`() {
+         assertEquals(null, sleepPauseTarget(null, null))
+     }
++
++    @Test
++    fun `chosen stop track pauses only when its own track ends`() {
++        assertEquals(
++            SleepTimer.StopPointResult.PAUSE_AND_CLEAR,
++            SleepTimer.stopPointResult("song-a", "song-a", ended = true),
++        )
++        assertEquals(
++            SleepTimer.StopPointResult.NONE,
++            SleepTimer.stopPointResult("song-a", "song-b", ended = true),
++        )
++        assertEquals(
++            SleepTimer.StopPointResult.NONE,
++            SleepTimer.stopPointResult(null, "song-a", ended = true),
++        )
++    }
++
++    @Test
++    fun `skipping the chosen stop track clears it without pausing`() {
++        assertEquals(
++            SleepTimer.StopPointResult.CLEAR_ONLY,
++            SleepTimer.stopPointResult("song-a", "song-a", ended = false),
++        )
++    }
++
++    @Test
++    fun `stop after track is cancelled by cancel and by another timer`() {
++        SleepTimer.stopAfter("song-a")
++        assertEquals("song-a", SleepTimer.afterMediaId.value)
++        SleepTimer.clearStopAfter()
++        assertEquals(null, SleepTimer.afterMediaId.value)
++
++        SleepTimer.stopAfter("song-a")
++        SleepTimer.startAfterTrack()
++        assertEquals(null, SleepTimer.afterMediaId.value)
++
++        SleepTimer.stopAfter("song-a")
++        SleepTimer.cancel()
++        assertEquals(null, SleepTimer.afterMediaId.value)
++    }
++
++    @Test
++    fun `stop after track does not pause a different track`() {
++        SleepTimer.stopAfter("song-a")
++        assertEquals(false, SleepTimer.pausesAtEndOf("song-b"))
++        assertEquals(true, SleepTimer.pausesAtEndOf("song-a"))
++        SleepTimer.cancel()
++    }
+ }
+diff --git a/sharedUi/src/commonMain/composeResources/values/strings.xml b/sharedUi/src/commonMain/composeResources/values/strings.xml
+index 1e4c44b..caa8617 100644
+--- a/sharedUi/src/commonMain/composeResources/values/strings.xml
++++ b/sharedUi/src/commonMain/composeResources/values/strings.xml
+@@ -328,6 +328,7 @@
+     <string name="add_to_queue">Add to queue</string>
+     <string name="queue_selected_count">%1$d selected</string>
+     <string name="queue_select_all">Select all</string>
++    <string name="queue_stops_here">Playback stops here</string>
+     <string name="queue_select">Select</string>
+     <string name="queue_close_selection">Close selection mode</string>
+     <string name="queue_add_to_playlist">Playlist</string>
+diff --git a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/AppUi.kt b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/AppUi.kt
+index 1eb21f4..5b3cfc9 100644
+--- a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/AppUi.kt
++++ b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/AppUi.kt
+@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.staticCompositionLocalOf
+ import com.music.bitchord.data.canvas.CanvasArtwork
+ import com.music.bitchord.data.settings.LibrarySort
++import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ 
+ /**
+@@ -23,6 +24,12 @@ interface AppUiHost {
+     /** How a Library "Show all" grid is ordered. */
+     val librarySort: StateFlow<LibrarySort>
+ 
++    /**
++     * Video id of the queue track after which playback stops, or null when no
++     * stopping point is chosen. Hosts without one leave the default in place.
++     */
++    val stopAfterMediaId: StateFlow<String?> get() = noStopPoint
++
+     /** Video ids of the tracks already downloaded, for the mark on their rows. */
+     @Composable
+     fun downloadedIds(): Set<String>
+@@ -41,6 +48,8 @@ interface AppUiHost {
+     suspend fun artistMotion(browseId: String, artistName: String): CanvasArtwork? = null
+ }
+ 
++private val noStopPoint = MutableStateFlow<String?>(null)
++
+ object AppUi {
+     @Volatile
+     private var installed: AppUiHost? = null
+diff --git a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerQueue.kt b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerQueue.kt
+index 89ac861..3c64299 100644
+--- a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerQueue.kt
++++ b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerQueue.kt
+@@ -404,6 +404,7 @@ internal fun InlineQueue(
+     val showHistory by PlayerSettings.showQueueHistory.collectAsStateWithLifecycle()
+     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+     val swipeToPlayNext by AppUi.host.swipeToPlayNext.collectAsStateWithLifecycle()
++    val stopAfterMediaId by AppUi.host.stopAfterMediaId.collectAsStateWithLifecycle()
+     val tracks = remember(queue, currentIndex, showHistory) { splitQueue(queue, currentIndex, showHistory) }
+     val nowPlaying = tracks.nowPlaying
+     val restoredFromAnchor = remember {
+@@ -687,6 +688,7 @@ internal fun InlineQueue(
+                             reduceAnimation = reduceAnimation,
+                             canCommitSwipe = canCommitSwipe,
+                             commitSwipe = commitSwipe,
++                            stopPoint = stopAfterMediaId == track.song.videoId,
+                             modifier = queueMotion(reduceAnimation),
+                         )
+                     }
+@@ -713,7 +715,7 @@ internal fun InlineQueue(
+                 }
+                 if (tracks.user.isNotEmpty()) {
+                     queueSection(tracks.user, QueueSection.USER, drag, controlsLocked, jumpTo, onSongMenu,
+-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
++                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
+                 }
+                 queueHeadingItem(
+                     "header-context", tracks.context.isNotEmpty(), reduceAnimation,
+@@ -732,7 +734,7 @@ internal fun InlineQueue(
+                 }
+                 if (tracks.context.isNotEmpty()) {
+                     queueSection(tracks.context, QueueSection.CONTEXT, drag, controlsLocked, jumpTo, onSongMenu,
+-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
++                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
+                 }
+                 queueHeadingItem(
+                     "header-append-queue", tracks.append.isNotEmpty(), reduceAnimation,
+@@ -758,7 +760,7 @@ internal fun InlineQueue(
+                 }
+                 if (tracks.append.isNotEmpty()) {
+                     queueSection(tracks.append, QueueSection.APPEND_QUEUE, drag, controlsLocked, jumpTo, onSongMenu,
+-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
++                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
+                 }
+                 queueHeadingItem(
+                     "autoplay-heading", autoplayEnabled || tracks.autoplay.isNotEmpty(), reduceAnimation,
+@@ -772,7 +774,7 @@ internal fun InlineQueue(
+                 }
+                 if (autoplayEnabled || tracks.autoplay.isNotEmpty()) {
+                     queueSection(tracks.autoplay, QueueSection.AUTOPLAY, drag, controlsLocked, jumpTo, onSongMenu,
+-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
++                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
+                 }
+             }
+             // The held row, drawn over the list where the finger is. Positioned
+@@ -785,6 +787,7 @@ internal fun InlineQueue(
+                         onClick = {},
+                         draggable = true,
+                         lifted = true,
++                        stopPoint = stopAfterMediaId == held.song.videoId,
+                         modifier = Modifier.offset { IntOffset(0, drag.heldTop.roundToInt()) },
+                     )
+                 }
+@@ -830,9 +833,11 @@ private fun LazyListScope.queueSection(
+     canCommitSwipe: (QueueTrack, QueueSwipeAction) -> Boolean,
+     commitSwipe: suspend (QueueTrack, QueueSwipeAction) -> Boolean,
+     selection: QueueSelectionState,
++    stopAfterMediaId: String?,
+ ) {
+     items(rows, key = { it.key }) { track ->
+         val held = drag.held?.key == track.key
++        val stopPoint = stopAfterMediaId == track.song.videoId
+         if (held) {
+             // Scrolled far enough to be disposed, the row takes its gesture
+             // with it and neither drag-end callback runs — end the drag here.
+@@ -852,6 +857,7 @@ private fun LazyListScope.queueSection(
+             reduceAnimation = reduceAnimation,
+             canCommitSwipe = canCommitSwipe,
+             commitSwipe = commitSwipe,
++            stopPoint = stopPoint,
+             modifier = if (held) Modifier.alpha(0f) else queueMotion(reduceAnimation),
+         )
+     }
+@@ -870,6 +876,7 @@ private fun SwipeableQueueRow(
+     commitSwipe: suspend (QueueTrack, QueueSwipeAction) -> Boolean,
+     modifier: Modifier = Modifier,
+     selection: QueueSelectionState? = null,
++    stopPoint: Boolean = false,
+     draggable: Boolean = false,
+     onDragStart: () -> Unit = {},
+     onDrag: (Float) -> Unit = {},
+@@ -881,6 +888,7 @@ private fun SwipeableQueueRow(
+             onClick = { selection.toggle(track) },
+             locked = locked || selection.busy,
+             selectionChecked = selection.isSelected(track),
++            stopPoint = stopPoint,
+             modifier = modifier,
+         )
+         return
+@@ -907,6 +915,7 @@ private fun SwipeableQueueRow(
+             locked = locked,
+             controlsVisible = interactive,
+             draggable = draggable,
++            stopPoint = stopPoint,
+             onDragStart = {
+                 handleDragging = currentInteractive
+                 if (handleDragging) currentDragStart()
+@@ -1372,6 +1381,8 @@ private fun InlineQueueRow(
+     onLongPress: (() -> Unit)? = null,
+     selectionChecked: Boolean? = null,
+     preview: Boolean = false,
++    /** True when this row is the track the queue will stop after. */
++    stopPoint: Boolean = false,
+     modifier: Modifier = Modifier,
+     /** @see InlineQueue */
+     locked: Boolean = false,
+@@ -1475,6 +1486,15 @@ private fun InlineQueueRow(
+                     overflow = TextOverflow.Ellipsis,
+                 )
+             }
++            if (stopPoint) {
++                Text(
++                    text = stringResource(Res.string.queue_stops_here),
++                    style = MaterialTheme.typography.labelMedium,
++                    color = Color(0xFFFFC857),
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis,
++                )
++            }
+         }
+         DownloadedBadge(song.videoId, Color.White.copy(alpha = 0.55f))
+         Spacer(Modifier.width(4.dp))

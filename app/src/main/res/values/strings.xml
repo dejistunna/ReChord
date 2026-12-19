@@ -496,6 +496,9 @@
     <string name="add_addon_detail">Point ReChord at an addon server you host or were given a link to</string>
     <string name="add_to_queue">Add to queue</string>
     <string name="after_this_song">After this song</string>
+    <string name="stop_after_track">Stop after this track</string>
+    <string name="cancel_stop_after_track">Cancel stop after this track</string>
+    <string name="pause_after_selected_song">Pausing when the selected track ends</string>
     <string name="always_on">Always on</string>
     <string name="api_token">API token</string>
     <string name="audio_quality_connection">While on %1$s</string>

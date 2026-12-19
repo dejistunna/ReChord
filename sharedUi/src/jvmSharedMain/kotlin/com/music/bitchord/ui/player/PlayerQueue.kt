@@ -404,6 +404,7 @@ internal fun InlineQueue(
     val showHistory by PlayerSettings.showQueueHistory.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val swipeToPlayNext by AppUi.host.swipeToPlayNext.collectAsStateWithLifecycle()
+    val stopAfterMediaId by AppUi.host.stopAfterMediaId.collectAsStateWithLifecycle()
     val tracks = remember(queue, currentIndex, showHistory) { splitQueue(queue, currentIndex, showHistory) }
     val nowPlaying = tracks.nowPlaying
     val restoredFromAnchor = remember {
@@ -687,6 +688,7 @@ internal fun InlineQueue(
                             reduceAnimation = reduceAnimation,
                             canCommitSwipe = canCommitSwipe,
                             commitSwipe = commitSwipe,
+                            stopPoint = stopAfterMediaId == track.song.videoId,
                             modifier = queueMotion(reduceAnimation),
                         )
                     }
@@ -713,7 +715,7 @@ internal fun InlineQueue(
                 }
                 if (tracks.user.isNotEmpty()) {
                     queueSection(tracks.user, QueueSection.USER, drag, controlsLocked, jumpTo, onSongMenu,
-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
+                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
                 }
                 queueHeadingItem(
                     "header-context", tracks.context.isNotEmpty(), reduceAnimation,
@@ -732,7 +734,7 @@ internal fun InlineQueue(
                 }
                 if (tracks.context.isNotEmpty()) {
                     queueSection(tracks.context, QueueSection.CONTEXT, drag, controlsLocked, jumpTo, onSongMenu,
-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
+                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
                 }
                 queueHeadingItem(
                     "header-append-queue", tracks.append.isNotEmpty(), reduceAnimation,
@@ -758,7 +760,7 @@ internal fun InlineQueue(
                 }
                 if (tracks.append.isNotEmpty()) {
                     queueSection(tracks.append, QueueSection.APPEND_QUEUE, drag, controlsLocked, jumpTo, onSongMenu,
-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
+                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
                 }
                 queueHeadingItem(
                     "autoplay-heading", autoplayEnabled || tracks.autoplay.isNotEmpty(), reduceAnimation,
@@ -772,7 +774,7 @@ internal fun InlineQueue(
                 }
                 if (autoplayEnabled || tracks.autoplay.isNotEmpty()) {
                     queueSection(tracks.autoplay, QueueSection.AUTOPLAY, drag, controlsLocked, jumpTo, onSongMenu,
-                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
+                        swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState, stopAfterMediaId)
                 }
             }
             // The held row, drawn over the list where the finger is. Positioned
@@ -785,6 +787,7 @@ internal fun InlineQueue(
                         onClick = {},
                         draggable = true,
                         lifted = true,
+                        stopPoint = stopAfterMediaId == held.song.videoId,
                         modifier = Modifier.offset { IntOffset(0, drag.heldTop.roundToInt()) },
                     )
                 }
@@ -830,9 +833,11 @@ private fun LazyListScope.queueSection(
     canCommitSwipe: (QueueTrack, QueueSwipeAction) -> Boolean,
     commitSwipe: suspend (QueueTrack, QueueSwipeAction) -> Boolean,
     selection: QueueSelectionState,
+    stopAfterMediaId: String?,
 ) {
     items(rows, key = { it.key }) { track ->
         val held = drag.held?.key == track.key
+        val stopPoint = stopAfterMediaId == track.song.videoId
         if (held) {
             // Scrolled far enough to be disposed, the row takes its gesture
             // with it and neither drag-end callback runs — end the drag here.
@@ -852,6 +857,7 @@ private fun LazyListScope.queueSection(
             reduceAnimation = reduceAnimation,
             canCommitSwipe = canCommitSwipe,
             commitSwipe = commitSwipe,
+            stopPoint = stopPoint,
             modifier = if (held) Modifier.alpha(0f) else queueMotion(reduceAnimation),
         )
     }
@@ -870,6 +876,7 @@ private fun SwipeableQueueRow(
     commitSwipe: suspend (QueueTrack, QueueSwipeAction) -> Boolean,
     modifier: Modifier = Modifier,
     selection: QueueSelectionState? = null,
+    stopPoint: Boolean = false,
     draggable: Boolean = false,
     onDragStart: () -> Unit = {},
     onDrag: (Float) -> Unit = {},
@@ -881,6 +888,7 @@ private fun SwipeableQueueRow(
             onClick = { selection.toggle(track) },
             locked = locked || selection.busy,
             selectionChecked = selection.isSelected(track),
+            stopPoint = stopPoint,
             modifier = modifier,
         )
         return
@@ -907,6 +915,7 @@ private fun SwipeableQueueRow(
             locked = locked,
             controlsVisible = interactive,
             draggable = draggable,
+            stopPoint = stopPoint,
             onDragStart = {
                 handleDragging = currentInteractive
                 if (handleDragging) currentDragStart()
@@ -1372,6 +1381,8 @@ private fun InlineQueueRow(
     onLongPress: (() -> Unit)? = null,
     selectionChecked: Boolean? = null,
     preview: Boolean = false,
+    /** True when this row is the track the queue will stop after. */
+    stopPoint: Boolean = false,
     modifier: Modifier = Modifier,
     /** @see InlineQueue */
     locked: Boolean = false,
@@ -1471,6 +1482,15 @@ private fun InlineQueueRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.55f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (stopPoint) {
+                Text(
+                    text = stringResource(Res.string.queue_stops_here),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFFFFC857),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

@@ -30,6 +30,14 @@ object SleepTimer {
      */
     val afterTrack = MutableStateFlow(false)
 
+    /**
+     * Video id of the queue track the listener picked as the stopping point,
+     * or null when no stopping point is set. Playback pauses when this track
+     * ends. Unlike [afterTrack], which applies to whatever is playing now,
+     * this one waits for a named track and leaves every other track alone.
+     */
+    val afterMediaId = MutableStateFlow<String?>(null)
+
     /** Durations offered in the picker. */
     val PRESETS = listOf(15, 30, 45, 60)
 
@@ -50,10 +58,11 @@ object SleepTimer {
         (minutes - STEP_MINUTES).toFloat() / (MAX_MINUTES - STEP_MINUTES)
 
     /** Whether any kind of timer is currently armed. */
-    val isRunning: Boolean get() = deadline.value != null || afterTrack.value
+    val isRunning: Boolean get() = deadline.value != null || afterTrack.value || afterMediaId.value != null
 
     fun start(minutes: Int) {
         afterTrack.value = false
+        afterMediaId.value = null
         this.minutes.value = minutes
         deadline.value = SystemClock.elapsedRealtime() + minutes * 60_000L
     }
@@ -62,13 +71,53 @@ object SleepTimer {
     fun startAfterTrack() {
         minutes.value = null
         deadline.value = null
+        afterMediaId.value = null
         afterTrack.value = true
+    }
+
+    /** Pause once the queue track with [mediaId] finishes. */
+    fun stopAfter(mediaId: String) {
+        minutes.value = null
+        deadline.value = null
+        afterTrack.value = false
+        afterMediaId.value = mediaId
+    }
+
+    /** Clears only the chosen stopping track, leaving other timers alone. */
+    fun clearStopAfter() {
+        afterMediaId.value = null
     }
 
     fun cancel() {
         minutes.value = null
         deadline.value = null
         afterTrack.value = false
+        afterMediaId.value = null
+    }
+
+    /**
+     * Whether the end of [mediaId] should pause playback. True for the
+     * "after this song" timer, and for the chosen stopping track only.
+     */
+    fun pausesAtEndOf(mediaId: String?): Boolean =
+        afterTrack.value || (mediaId != null && afterMediaId.value == mediaId)
+
+    /** What a track transition does to the chosen stopping point. */
+    enum class StopPointResult { NONE, PAUSE_AND_CLEAR, CLEAR_ONLY }
+
+    /**
+     * [stoppingPoint] is the track the listener picked; [finishedMediaId] is
+     * the track that just left playback. A finished track pauses, a skipped
+     * one only clears the stopping point, and any other track leaves it set.
+     */
+    fun stopPointResult(
+        stoppingPoint: String?,
+        finishedMediaId: String?,
+        ended: Boolean,
+    ): StopPointResult = when {
+        stoppingPoint == null || stoppingPoint != finishedMediaId -> StopPointResult.NONE
+        ended -> StopPointResult.PAUSE_AND_CLEAR
+        else -> StopPointResult.CLEAR_ONLY
     }
 
     /** How long is left, or null when no timer is running. */

@@ -297,6 +297,15 @@ internal class TrackChangeDispatcher(host: TrackChangeDispatcherHost) : TrackCha
         if (ended && SleepTimer.afterTrack.value) {
             sleepPauseTarget(sessionPlayer, exoPlayer)?.pause()
             SleepTimer.cancel()
+        } else when (
+            SleepTimer.stopPointResult(SleepTimer.afterMediaId.value, prevSong?.videoId, ended)
+        ) {
+            SleepTimer.StopPointResult.PAUSE_AND_CLEAR -> {
+                sleepPauseTarget(sessionPlayer, exoPlayer)?.pause()
+                SleepTimer.clearStopAfter()
+            }
+            SleepTimer.StopPointResult.CLEAR_ONLY -> SleepTimer.clearStopAfter()
+            SleepTimer.StopPointResult.NONE -> Unit
         }
         if (exoPlayer.isPlaying) registerCurrentPlay()
         queue.savePlaybackState(exoPlayer)

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.settings.LibrarySort
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -23,6 +24,12 @@ interface AppUiHost {
     /** How a Library "Show all" grid is ordered. */
     val librarySort: StateFlow<LibrarySort>
 
+    /**
+     * Video id of the queue track after which playback stops, or null when no
+     * stopping point is chosen. Hosts without one leave the default in place.
+     */
+    val stopAfterMediaId: StateFlow<String?> get() = noStopPoint
+
     /** Video ids of the tracks already downloaded, for the mark on their rows. */
     @Composable
     fun downloadedIds(): Set<String>
@@ -40,6 +47,8 @@ interface AppUiHost {
      */
     suspend fun artistMotion(browseId: String, artistName: String): CanvasArtwork? = null
 }
+
+private val noStopPoint = MutableStateFlow<String?>(null)
 
 object AppUi {
     @Volatile

@@ -1114,7 +1114,7 @@ class CrossfadeController(
 
         player.currentMediaItem?.mediaId?.let { plannedTransition = it to duration - fade }
         val remaining = duration - player.currentPosition
-        if (SleepTimer.afterTrack.value) {
+        if (SleepTimer.pausesAtEndOf(player.currentMediaItem?.mediaId)) {
             // The sleep timer is due when this track ends. There is no next
             // track to arm a crossfade into, so run the same fade-out this
             // pair would otherwise have used against silence instead — see
@@ -1312,7 +1312,7 @@ class CrossfadeController(
                 plan.incomingPlaybackRate / plan.outgoingPlaybackRate.coerceAtLeast(0.01),
             )
         }
-        if (SleepTimer.afterTrack.value) {
+        if (SleepTimer.pausesAtEndOf(currentItem.mediaId)) {
             // Automix would start blending into the next track here; the sleep
             // timer means there is no next track, so run the same fade-out
             // against silence instead — see [beginSleepFadeOut].
@@ -2523,7 +2523,7 @@ class CrossfadeController(
         // The listener turned the timer off mid-fade — nothing left to do but
         // hand the track back at full volume and let ordinary transition
         // logic resume next tick.
-        if (!SleepTimer.afterTrack.value) {
+        if (!SleepTimer.afterTrack.value && SleepTimer.afterMediaId.value == null) {
             out.volume = 1f
             outgoing = null
             phase = Phase.IDLE
@@ -2620,7 +2620,7 @@ class CrossfadeController(
         !LoopMixRenderer.available -> "no renderer"
         AppSettings.playbackSpeed.value != 1f -> "playback speed is not 1x"
         player.skipSilenceEnabled -> "skip silence is on"
-        SleepTimer.afterTrack.value -> "sleep timer"
+        SleepTimer.pausesAtEndOf(current.mediaId) -> "sleep timer"
         state.current != TrackAnalysisState.ANALYSED || state.next != TrackAnalysisState.ANALYSED -> "waiting on analysis"
         isSourceBacked(current) || isSourceBacked(next) -> "analysed off another recording"
         loopPortOf(player)?.supportsLoopMix != true -> "this output can't take it"

@@ -212,6 +212,10 @@ fun SongActionsMenu(
     onSelectSongs: (() -> Unit)? = null,
     /** Removes this single row from the active queue (with Undo). */
     onRemoveFromQueue: (() -> Unit)? = null,
+    /** Makes this queue track the stopping point, or clears it when already set. */
+    onStopAfterTrack: (() -> Unit)? = null,
+    /** True when this track is already the chosen stopping point. */
+    stopAfterTrack: Boolean = false,
     localOnly: Boolean = false,
 ) {
     var showingSongInfo by remember(song.videoId) { mutableStateOf(false) }
@@ -237,7 +241,7 @@ fun SongActionsMenu(
         val canRate = mutationTarget != TrackMutationTarget.NONE
         val shareAction = onShare?.takeIf { song.hasYouTubeIdentity() && song.localUri == null }
 
-        if (fromQueue && (onSelectSongs != null || onRemoveFromQueue != null)) {
+        if (fromQueue && (onSelectSongs != null || onRemoveFromQueue != null || onStopAfterTrack != null)) {
             if (startsGroup()) IosMenuSeparator()
             onSelectSongs?.let {
                 ActionRow(
@@ -251,6 +255,16 @@ fun SongActionsMenu(
                 ActionRow(
                     SfIcons.Trash,
                     stringResource(R.string.remove_from_queue),
+                    accent = palette.accent,
+                    onClick = it,
+                )
+            }
+            onStopAfterTrack?.let {
+                ActionRow(
+                    icon = if (stopAfterTrack) SfIcons.Close else SfIcons.SleepTimer,
+                    label = stringResource(
+                        if (stopAfterTrack) R.string.cancel_stop_after_track else R.string.stop_after_track,
+                    ),
                     accent = palette.accent,
                     onClick = it,
                 )
@@ -732,6 +746,7 @@ private fun WebDavUploadRow(
 private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
     val chosen by SleepTimer.minutes.collectAsStateWithLifecycle()
     val afterTrack by SleepTimer.afterTrack.collectAsStateWithLifecycle()
+    val stopAfterId by SleepTimer.afterMediaId.collectAsStateWithLifecycle()
     val countdown = sleepTimerCountdown()
     // A running timer no preset matches is a custom one: the row ticks and names it.
     val custom = chosen?.takeIf { it !in SleepTimer.PRESETS }
@@ -756,6 +771,7 @@ private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
             subtitle = when {
                 countdown != null -> stringResource(R.string.pause_countdown, countdown)
                 afterTrack -> stringResource(R.string.pause_after_song)
+                stopAfterId != null -> stringResource(R.string.pause_after_selected_song)
                 else -> stringResource(R.string.pause_after_a_while)
             },
             onBack = onBack,
@@ -803,7 +819,7 @@ private fun SleepTimerPicker(palette: ArtworkPalette, onBack: () -> Unit) {
             iconTint = palette.accent,
         )
 
-        if (chosen != null || afterTrack) {
+        if (chosen != null || afterTrack || stopAfterId != null) {
             ActionRow(SfIcons.Close, stringResource(R.string.turn_off_timer), accent = palette.accent) {
                 SleepTimer.cancel()
                 onBack()

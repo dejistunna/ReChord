@@ -56,6 +56,7 @@ import com.music.bitchord.playback.OriginalVersion
 import com.music.bitchord.playback.PlayerReads
 import com.music.bitchord.playback.QueueShuffle
 import com.music.bitchord.playback.SessionTasteFeedback
+import com.music.bitchord.playback.SleepTimer
 import com.music.bitchord.playback.VersionDisplayAction
 import com.music.bitchord.playback.hasYouTubeOriginal
 import com.music.bitchord.playback.pruneArtistAutoplay
@@ -135,6 +136,7 @@ internal fun AppSongMenuBody(
     val partyState by ListenTogether.state.collectAsStateWithLifecycle()
     val pinnedToOriginal by OriginalVersion.pinned.collectAsStateWithLifecycle()
     val qualityUpgradesInFlight by NerdStats.racingLossless.collectAsStateWithLifecycle()
+    val stopAfterMediaId by SleepTimer.afterMediaId.collectAsStateWithLifecycle()
 
     val needsLinks = (!fromPlayer || fromQueue) && heldSong.localUri == null &&
         heldSong.hasYouTubeIdentity() && !localOnly &&
@@ -216,6 +218,18 @@ internal fun AppSongMenuBody(
                 controller?.let { c -> scope.launch { c.removeQueueItemWithUndo(index, song) } }
             }
         } else null,
+        onStopAfterTrack = if (fromQueue && shell.menuQueueIndex >= 0) {
+            {
+                val target = song.videoId
+                if (SleepTimer.afterMediaId.value == target) {
+                    SleepTimer.clearStopAfter()
+                } else {
+                    SleepTimer.stopAfter(target)
+                }
+                modals.songActions = null
+            }
+        } else null,
+        stopAfterTrack = stopAfterMediaId != null && stopAfterMediaId == song.videoId,
         signedIn = signedIn,
         localOnly = localOnly,
         likeStatus = actions.likeStatusOf(song),
